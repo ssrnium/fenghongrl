@@ -1,0 +1,620 @@
+toolName: view_folder
+            
+status: success
+          
+D:\chines-clip-nnn\MiniGPT-4-ZH-main
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\train.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\train_configs\minigpt4_stage1_pretrain.yaml
+          
+
+        
+            
+toolName: search_by_regex
+            
+status: success
+          
+query: gpt2
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\README.md
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\mini_gpt4.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\mini_gpt4.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\mini_gpt4.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\tasks\image_text_pretrain.py
+          
+Based on your project path `MiniGPT-4-ZH-main` and the file structure, I have analyzed the codebase.
+
+**Important Note**: The command you provided in "Current Situation" (`python train.py --data ... --gpt2_type ...`) **does not match** the actual `train.py` in the `MiniGPT-4-ZH-main` project. The actual project uses `torchrun` and YAML configuration files (as correctly noted in your Step 3). I will proceed based on the **actual codebase** (MiniGPT-4 with Vicuna) to ensure the improvements work for the project you cloned.
+
+### 1. 定位主链路 (Main Link)
+
+Based on the `MiniGPT-4` structure, here is the execution flow and the 5 most critical files for modification:
+
+1.  **Entry Point**: `train.py`
+    *   *Role*: Parses arguments (like `--cfg-path`), sets up distributed training, builds the Task, Model, and Runner.
+2.  **Training Loop**: `minigpt4/runners/runner_base.py`
+    *   *Role*: Manages the epoch loop, saving checkpoints, and logging.
+3.  **Task Definition**: `minigpt4/tasks/image_text_pretrain.py`
+    *   *Role*: Defines the training step. Note that `evaluation` is currently set to `pass` (skip), which explains why you might not see detailed metrics during training.
+4.  **Model & Loss (Critical)**: `minigpt4/models/mini_gpt4.py`
+    *   *Role*: Defines the `MiniGPT4` class. The `forward` function handles image encoding, prompt wrapping, and calculating the Causal Language Modeling (CLM) loss.
+5.  **Data Loading**: `minigpt4/datasets/datasets/caption_datasets.py` (or `cc_sbu_dataset.py`)
+    *   *Role*: Loads images and text. This is where you would verify if your data is being formatted correctly.
+
+### 2. 设定可衡量的目标 (Measurable Goals)
+
+To improve "Accuracy and Fluency", we need to align the evaluation with the model's nature (Generative, not Retrieval).
+
+**3 Key Questions to Clarify Goals:**
+1.  **Metric Confusion**: You mentioned "Recall@5" (usually for image retrieval/search). For **text generation/captioning**, standard metrics are **CIDEr, BLEU-4, or METEOR**. Are you trying to retrieve images, or generate captions? (Assuming Generation based on your description).
+2.  **Vague Output**: Is the "vague" text grammatically correct but generic (e.g., "A picture of a cat"), or is it hallucinating/broken Chinese?
+3.  **Prompt Usage**: In your `stage1` config, did you set a `prompt_path`? If not, the model is receiving raw `[Image, Text]` pairs without instruction ("Describe this..."), which confuses instruction-tuned models like Vicuna.
+
+**3 Actionable Improvement Directions (Ranked by ROI):**
+
+1.  **Prompt Engineering (High ROI, Low Cost)**
+    *   *Scope*: Modify `minigpt4/models/mini_gpt4.py`.
+    *   *Action*: Hardcode or inject a specific **System Instruction** (e.g., "###Human: <Img>... Describe this image in Chinese. ###Assistant:") into the training forward pass.
+    *   *Why*: Vicuna is instruction-tuned. Without a chat-style prompt, it performs poorly on raw captioning tasks.
+2.  **Decoding Strategy (Inference Only)**
+    *   *Scope*: Evaluation script / `demo.py`.
+    *   *Action*: Use **Beam Search** (`num_beams=5`) instead of random sampling, and tune `repetition_penalty`.
+    *   *Why*: greatly reduces "vague" or repetitive text and improves accuracy metrics like BLEU.
+3.  **Loss Engineering**
+    *   *Scope*: `minigpt4/models/mini_gpt4.py`.
+    *   *Action*: Implement **Label Smoothing** in the loss calculation.
+    *   *Why*: Prevents the model from being overconfident on common words, improving diversity.
+
+### 3. 最小改动方案 (Minimum Viable Change)
+
+I recommend **Direction 1 (Prompt Engineering)** as the minimum viable change. It addresses the "vague text" issue directly by telling the LLM *what* to do.
+
+*   **Target File**: `minigpt4/models/mini_gpt4.py`
+*   **Location**: Inside the `forward` method (approx. line 170).
+*   **Logic**:
+    *   Currently, if no prompt list is provided (which is default in Stage 1), the model feeds raw image features + text to the LLM.
+    *   **Change**: Force a default instruction wrapper if one is missing.
+    *   **Instruction**: `###Human: <Img><ImageHere></Img> 请详细描述这张图片。 ###Assistant:` (Aligns with Vicuna's training format).
+
+**Proposed Change Plan (Logic Only)**:
+1.  In `forward()`, check if `self.prompt_list` is empty.
+2.  If empty, define a default prompt `prompt = '###Human: <Img><ImageHere></Img> 请详细描述这张图片。 ###Assistant: '`.
+3.  Call `self.prompt_wrap(img_embeds, atts_img, prompt)` before calculating loss.
+
+**Expected Impact**:
+*   **Metric**: Improved generation quality (human eval) and potentially better BLEU scores because the model stops guessing the task and focuses on description.
+*   **Verification**: Run inference; the output should start looking like a helpful assistant's response rather than random text completion.
+
+**Shall I proceed with applying this change to `minigpt4/models/mini_gpt4.py`?** (Please confirm or adjust the prompt text "请详细描述这张图片" if you prefer English or if your data is English).
+
+
+
+
+
+
+
+
+
+上面部分的中文翻译：
+
+这个总结已经非常全面并且提供了针对 **MiniGPT-4-ZH** 的改进方向和步骤，接下来我将帮助你梳理几个关键要点，确保你能够顺利地应用这些改进来提升中文描述模型的表现。
+
+---
+
+### 1. **定位主链路**
+
+你已经明确了 **MiniGPT-4-ZH** 的主要工作流程，以下是关键文件的作用：
+
+* **`train.py`**：启动训练，解析配置文件，设置分布式训练。
+* **`runner_base.py`**：处理训练循环和 checkpoint 保存。
+* **`image_text_pretrain.py`**：定义训练的核心步骤，包含图像-文本对齐。
+* **`mini_gpt4.py`**：定义模型架构，包含图像编码、文本生成和损失函数。
+* **`caption_datasets.py`**：用于加载图像和文本数据。
+
+你需要关注的文件就是 **`mini_gpt4.py`** 和 **`image_text_pretrain.py`**，其中 `mini_gpt4.py` 负责图像特征提取、prompt 生成和生成文本，而 `image_text_pretrain.py` 则负责定义训练过程。
+
+---
+
+### 2. **目标**
+
+提升描述模型的生成能力，解决“生成文本过于模糊”的问题。通过以下两种方式：
+
+1. **Prompt Engineering（提示词工程）**：将明确的指令添加到模型输入中，告诉模型生成 **“中文描述”**。
+2. **Loss Engineering（损失函数调整）**：如有需要，加入 **label smoothing** 等技术防止模型过于自信，从而提升生成的多样性。
+
+---
+
+### 3. **3个关键改进方向**
+
+根据总结，以下是最值得优先考虑的改进方向：
+
+#### **1) Prompt Engineering**
+
+* **作用**：直接影响生成文本的质量，特别是让模型理解“任务是什么”。
+* **解决问题**：如果模型没有明确的指令，它可能会生成模糊的内容。
+* **操作步骤**：
+
+  * 修改 `mini_gpt4.py` 文件中的 **`forward()`** 方法。
+  * 添加中文 prompt（例如：`请详细描述这张图片`）到模型输入中。
+
+```python
+def forward(self, img_embeds, atts_img, prompt_list=None):
+    if not prompt_list:
+        prompt_list = ['###Human: <Img><ImageHere></Img> 请详细描述这张图片。 ###Assistant:']
+    # 继续其他操作...
+```
+
+**改动后**：确保每个输入的图像都加上了明确的“描述任务”指令。
+
+#### **2) Decoding Strategy（推理时的解码策略）**
+
+* **作用**：减少生成文本中的重复性和模糊性。
+* **解决问题**：通过 beam search 和重复惩罚来控制输出文本质量。
+* **操作步骤**：
+
+  * 在推理阶段，使用 **beam search** 代替采样，避免生成过于随机的文本。
+
+```python
+output = model.generate(input_ids, num_beams=5, repetition_penalty=2.0)
+```
+
+**改动后**：生成文本会更连贯、准确，减少无意义的重复。
+
+#### **3) Loss Engineering（损失函数优化）**
+
+* **作用**：提升生成模型的多样性和稳定性。
+* **解决问题**：模型可能对某些常用词过于自信，生成文本质量下降。
+* **操作步骤**：
+
+  * 在 `mini_gpt4.py` 中的损失函数部分加入 **label smoothing**。
+
+```python
+def compute_loss(self, outputs, labels):
+    loss_fct = nn.CrossEntropyLoss(label_smoothing=0.1)
+    return loss_fct(outputs.view(-1, self.config.vocab_size), labels.view(-1))
+```
+
+**改动后**：减小模型对常见词的偏好，提高文本的多样性和质量。
+
+---
+
+### 4. **模型结构与数据准备**
+
+* **数据准备**：根据你的需求，将你的图像和文本数据整理成适配的格式，确保每张图像对应多个文本描述。你可以使用 **JSON 格式** 或 **Pickle 格式** 来存储图像特征和描述文本。
+* **模型结构**：使用 `ViT`（视觉编码器）结合 **GPT** 或 **LLaMA**（语言生成模型）进行训练和生成。你可以根据具体的需要调整模型结构。
+
+---
+
+### 5. **训练和推理**
+
+#### **训练**
+
+通过以下命令启动训练：
+
+```bash
+python train.py --data ./data/your_dataset --cfg-path ./configs/train_config.yaml
+```
+
+确保你已经准备好训练数据并配置好 `cfg-path` 文件。
+
+#### **推理**
+
+通过以下命令执行推理：
+
+```bash
+python inference.py --image_path your_image.jpg --model checkpoint.pth
+```
+
+**推理时**，生成的文本将根据你修改的 prompt 生成明确的中文描述。
+
+---
+
+### 6. **总结**
+
+* 主要改动方向：**Prompt Engineering**，通过明确的指令来指导生成任务。
+* **Loss Engineering** 和 **解码策略** 可以进一步提升模型的文本质量。
+* 训练过程中的数据准备和模型选择将决定最终的生成效果。
+
+如果你确认了这些改动后，还可以让我知道，我会帮你进一步细化这些修改，确保你能够顺利跑通 MiniGPT-4-ZH 模型并得到高质量的中文描述结果。
+
+
+
+
+
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\eva_vit.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\blip2.py
+          
+根据对 `MiniGPT-4-ZH-main` 项目代码的分析，以下是关于视觉部分的详细解答：
+
+### 1. 视觉编码器 (Vision Encoder)
+*   **使用的模型**：项目明确使用了 **EVA-CLIP-G** (ViT-Giant) 模型。
+*   **模型类型**：这是一个基于 Transformer 的视觉模型 (**ViT**)，具体是 `eva_clip_g` 变体。它使用了 CLIP (Contrastive Language-Image Pre-Training) 的训练目标，能够很好地对齐图像和文本特征。
+*   **代码证据**：
+    *   在 `minigpt4/models/blip2.py` 的第 64 行，代码强制断言：
+        ```python
+        assert model_name == "eva_clip_g", "vit model must be eva_clip_g for current version of MiniGPT-4"
+        ```
+    *   这意味着目前版本**只支持** EVA-CLIP-G 作为视觉编码器。
+
+### 2. 视觉特征提取 (Feature Extraction)
+*   **提取流程**：
+    1.  **原始编码**：图像首先输入到冻结参数的 **EVA-CLIP-G** (`visual_encoder`) 中，输出高维的图像特征图。
+    2.  **特征压缩与对齐 (Q-Former)**：项目使用了一个 **Q-Former** (Querying Transformer) 模块。
+        *   Q-Former 使用 32 个可学习的查询向量 (`query_tokens`)。
+        *   这些查询向量通过 **Cross-Attention** (交叉注意力机制) 与 EVA-CLIP 输出的图像特征进行交互。
+        *   最终提取出 32 个包含图像核心信息的固定长度向量。
+*   **代码证据**：
+    *   `minigpt4/models/mini_gpt4.py` 第 138-143 行展示了 Q-Former 如何通过 `encoder_hidden_states=image_embeds` 摄取图像特征。
+
+### 3. 模型框架对接 (Connection to LLM)
+*   **对接方式**：
+    *   **线性投影层 (Linear Projection)**：视觉部分和语言模型部分通过一个简单的线性全连接层连接。
+    *   该层将 Q-Former 输出的特征维度（通常较小，如 768）映射到语言模型（Vicuna/Llama）的输入维度（如 4096 或 5120）。
+*   **语言模型**：
+    *   虽然你提到的命令中包含 `gpt2`，但 `MiniGPT-4` 实际使用的是 **Vicuna (基于 LLaMA)**，而不是 GPT-2。
+    *   代码明确使用了 `LlamaForCausalLM`。
+*   **代码证据**：
+    *   `minigpt4/models/mini_gpt4.py` 第 145 行：
+        ```python
+        inputs_llama = self.llama_proj(query_output.last_hidden_state)
+        ```
+    *   这里的 `llama_proj` 就是连接视觉与文本的“桥梁”。
+
+### 总结
+该项目的视觉端架构为：**Image -> EVA-CLIP-G (ViT) -> Q-Former -> Linear Projection -> Vicuna LLM**。这是一个典型的 BLIP-2 架构变体。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+对于能否用中文数据集：
+
+
+toolName: view_folder
+            
+status: success
+          
+D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\configs\datasets
+          
+
+        
+            
+toolName: view_folder
+            
+status: success
+          
+D:\chines-clip-nnn\MiniGPT-4-ZH-main\train_configs
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\train_configs\minigpt4_stage2_finetune.yaml
+          
+
+        
+            
+toolName: search_by_regex
+            
+status: success
+          
+query: Chinese
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\prompts\alignment.txt
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\configs\datasets\cc_sbu\align.yaml
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\datasets\datasets\cc_sbu_dataset.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\datasets\datasets\caption_datasets.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\datasets\builders\base_dataset_builder.py
+          
+根据代码分析，关于使用中文数据集训练 `MiniGPT-4-ZH-main` 的可行性及配置确认如下：
+
+### 1. 数据集兼容性 (Dataset Compatibility)
+*   **兼容性**：项目**代码层面完全兼容**中文数据集，但**默认配置是针对英文数据集**的（如 `cc_sbu` 和 `laion`）。
+*   **适配方法**：
+    *   你需要准备符合格式的中文数据集（通常是 `JSON` 格式，包含 `image_id` 和中文 `caption`，以及对应的图片文件）。
+    *   代码逻辑（如 `CaptionDataset`）是通用的，它只是读取文本并传给 Tokenizer。只要你的 JSON 文件里 `caption` 字段是中文，代码就能跑通。
+
+### 2. 文本编码器 (Text Encoder)
+*   **现状**：项目使用的是 `LlamaTokenizer`（来自 `transformers` 库），对应 `Vicuna` 模型。
+*   **中文支持**：
+    *   **支持**：LLaMA/Vicuna 的词表（Vocabulary）中包含少量中文字符，且支持 UTF-8 字节回退机制，因此**可以直接处理中文输入**，不会报错。
+    *   **效率与效果**：原生 Vicuna 的中文词表较小，一个汉字可能被拆成 2-3 个 token，效率较低。
+*   **建议**：
+    *   **无需修改代码**：你不需要改动 Python 代码。
+    *   **模型权重**：如果你追求更好的中文效果，建议确保你加载的 `llama_model` 权重是**经过中文微调的版本**（如 `MiniGPT-4-ZH` 项目本身可能提供的权重，或者是 `Chinese-Vicuna`）。如果使用官方原版 Vicuna，中文生成的流畅度会稍差，但依然可用。
+
+### 3. 视觉和文本对接 (Visual-Text Alignment)
+*   **对接机制**：视觉特征通过一个线性层（Linear Projection）映射到文本空间。
+*   **关键配置**：
+    *   训练时，模型会学习将“图片特征”映射到“中文 Caption”。这需要你的**第二阶段微调数据**必须是高质量的中文“图片-文本”对。
+    *   **必须修改的配置**：你必须修改 `prompts/alignment.txt`（或在 Config 中指定的 prompt 文件）。
+    *   **原因**：目前 `prompts/alignment.txt` 里的指令是英文的（如 `Describe this image in detail.`）。如果你用中文数据训练，但 Prompt 是英文，模型会产生语言混淆。
+    *   **操作**：将 Prompt 改为中文，例如：“请详细描述这张图片。”
+
+### 总结与修改建议
+
+你可以直接使用中文数据集，但需要做以下 **2 个关键修改**：
+
+1.  **修改 Prompt 模板**：
+    *   文件：`prompts/alignment.txt`
+    *   内容：将所有英文指令改为中文。
+2.  **配置中文数据集路径**：
+    *   文件：`minigpt4/configs/datasets/cc_sbu/align.yaml` (或者你使用的特定 dataset config)
+    *   内容：将 `storage` 路径指向你的中文数据集位置。
+
+不需要修改核心模型代码（如 `mini_gpt4.py`），除非你想替换成非 Llama 架构的语言模型。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+reclip的主要改进 ：
+
+
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\SVD(CLIP, WACV2024).py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\eva_vit.py
+          
+
+        
+            
+toolName: view_files
+            
+status: success
+          
+            
+filePath: D:\chines-clip-nnn\MiniGPT-4-ZH-main\minigpt4\models\eva_vit.py
+          
+The analysis confirms that `eva_clip_g` has `embed_dim=1408`.
+
+I can now formulate the answer:
+1.  **ReCLIP Functionality**: Explain it's for domain adaptation using SVD on *classification weights* (text embeddings).
+2.  **Compatibility**: Direct compatibility is low because MiniGPT-4 is generative (no fixed classification weights).
+3.  **Adaptation Strategy**: Propose an experimental integration by applying the SVD projection on the **Visual Features** (output of ViT, 1408 dim) using the **batch statistics** (Self-SVD) to remove common domain noise, rather than using text embeddings.
+4.  **Impact**: This might help generalize better if the training data (Chinese) has specific domain artifacts, but it's an advanced/experimental change.
+
+I will provide a "How-To" guide for this modification.
+
+### 1. ReCLIP 改进内容 (ReCLIP Analysis)
+文件 `SVD(CLIP, WACV2024).py` 实现了一个名为 `UpdateProjection` 的模块，核心逻辑是：
+*   **输入**：一个分类权重矩阵（通常是类别的文本嵌入）。
+*   **处理**：对该矩阵进行 **SVD（奇异值分解）**。
+*   **投影**：移除第一主成分（代表共性/背景/噪音），保留其余成分，构建一个投影矩阵。
+*   **目的**：将特征投影到一个“去噪”的子空间，从而减少视觉和文本之间的域差异（Domain Gap），提升 Zero-Shot 分类性能。
+
+### 2. 与 MiniGPT-4-ZH-main 的兼容性 (Compatibility)
+*   **直接兼容性：低**。
+    *   ReCLIP 是为 **分类任务** 设计的，依赖于固定的“类别文本嵌入”来计算投影矩阵。
+    *   MiniGPT-4 是 **生成式模型**，没有固定的分类权重，而是通过 Q-Former 动态学习 Query Tokens。
+*   **维度不匹配**：
+    *   ReCLIP 代码默认 `feature_dim=768`。
+    *   MiniGPT-4 的视觉部分 (EVA-CLIP-G) 输出维度是 **1408**。
+*   **结论**：不能直接“插拔”使用，必须修改逻辑进行适配。
+
+### 3. 改进的影响 (Impact Prediction)
+*   **潜在正面影响**：如果在 MiniGPT-4 中引入类似的投影机制（例如去除视觉特征中的“平均背景”或“常见域风格”），可能有助于模型更关注图像中的**独特物体**，从而生成更准确的描述，减少废话。
+*   **风险**：这属于研究性质的修改，可能会导致特征丢失，需要实验验证。
+
+### 4. 结合方案 (Integration Plan)
+
+为了将 ReCLIP 的思想（SVD 去噪）结合到 MiniGPT-4，建议采用 **“Batch-wise Visual SVD”** 策略，即利用当前 Batch 的图像特征来计算投影矩阵，去除共性噪音。
+
+**具体修改步骤：**
+
+我们需要修改 `minigpt4/models/mini_gpt4.py`。
+
+#### 第一步：引入 UpdateProjection 类
+将 `SVD(CLIP, WACV2024).py` 中的 `UpdateProjection` 类复制到 `minigpt4/models/mini_gpt4.py` 文件头部，或者作为模块导入。
+
+#### 第二步：修改 MiniGPT4 类
+在 `MiniGPT4` 类的 `__init__` 和 `encode_img` 方法中加入投影逻辑。
+
+```python /D:/chines-clip-nnn/MiniGPT-4-ZH-main/minigpt4/models/mini_gpt4.py
+# [在文件顶部添加 UpdateProjection 类定义，或确保已导入]
+class UpdateProjection(nn.Module):
+    # ... (复制 SVD(CLIP, WACV2024).py 中的代码) ...
+    # 注意：默认 feature_dim 改为 1408
+    def __init__(self, feature_dim=1408, cut_dim=1408, dtype=torch.float32): 
+        # ...
+
+class MiniGPT4(Blip2Base):
+    def __init__(self, ...):
+        # ... (现有代码)
+        
+        # [新增] 初始化 ReCLIP 投影器 (EVA-CLIP-G 输出为 1408)
+        self.reclip_projector = UpdateProjection(feature_dim=1408, cut_dim=1024) 
+        
+    def encode_img(self, image):
+        # ... (现有代码: 获取 image_embeds)
+        with self.maybe_autocast():
+            image_embeds = self.ln_vision(self.visual_encoder(image)).to(device)
+            
+            # [新增] ReCLIP 逻辑：对当前 Batch 的图像特征进行 SVD 去噪
+            # 注意：ReCLIP 原意是用文本权重，这里变通为用图像自身的 Batch 统计信息
+            # 展平特征: [B, N, C] -> [C, B*N]
+            B, N, C = image_embeds.shape
+            flat_feats = image_embeds.reshape(-1, C).t() 
+            
+            # 只有在训练模式且 Batch 足够大时才更新投影矩阵，否则使用缓存的
+            if self.training and B > 1:
+                # 使用图像特征本身计算投影矩阵 (去除第一主成分)
+                self.reclip_projector(flat_feats)
+            
+            # 应用投影
+            image_embeds = self.reclip_projector.project_features(image_embeds)
+
+            # ... (后续代码: Q-Former 等)
+```
+
+**建议**：先按此思路在小规模数据上验证。如果发现 Loss 不下降，说明去除第一主成分可能丢失了太多信息（因为 ViT 的特征不仅仅是风格），可以尝试调大 `cut_dim` 或跳过此步骤。
+
+
+
+
+
